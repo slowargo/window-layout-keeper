@@ -13,6 +13,12 @@ snapshots a good layout and puts it back.
 - Uses the Win32 `GetWindowPlacement` / `SetWindowPlacement` APIs, so positions
   are saved and restored in the **same coordinate space**. Maximized windows and
   windows on secondary monitors are handled correctly.
+- A maximized window is restored by physically moving it **across a monitor
+  boundary** onto the screen it was saved on, then maximizing. This makes the
+  shell re-home the window's **taskbar button** to that monitor (mirroring the
+  manual "drag to the other screen and back" fix); setting the placement alone
+  repaints the window on the right monitor but leaves its taskbar button behind.
+  Each restore therefore briefly flashes the maximized windows as they move.
 - When RDP toggles the monitor topology, the window **handle does not change**,
   so restore matches by handle first (fast and exact), then falls back to
   *process name + window title* for windows that were recreated after a reboot.

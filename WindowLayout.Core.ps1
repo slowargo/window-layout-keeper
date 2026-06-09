@@ -24,6 +24,7 @@ public class WinInfo {
 
 public static class WinLayout {
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    private delegate bool MonitorEnumProc(IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr data);
 
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr p);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
@@ -35,6 +36,9 @@ public static class WinLayout {
     [DllImport("user32.dll")] private static extern bool SetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr h, int flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr hMon, ref MONITORINFOEX mi);
+    [DllImport("user32.dll")] private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc cb, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("dwmapi.dll")] private static extern int  DwmGetWindowAttribute(IntPtr h, int attr, out int val, int size);
     [DllImport("wtsapi32.dll")] private static extern bool WTSQuerySessionInformation(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
     [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr p);
@@ -60,6 +64,10 @@ public static class WinLayout {
     private const int DWMWA_CLOAKED   = 14;   // hidden/virtual-desktop windows (UWP ghosts)
     private const int MONITOR_DEFAULTTONEAREST = 2;
     private const int MONITORINFOF_PRIMARY     = 1;
+    private const int  SW_SHOWMAXIMIZED = 3;
+    private const int  SW_RESTORE       = 9;
+    private const uint SWP_NOZORDER     = 0x0004;
+    private const uint SWP_NOACTIVATE   = 0x0010;
 
     public static List<WinInfo> GetWindows() {
         var list = new List<WinInfo>();
@@ -129,12 +137,63 @@ public static class WinLayout {
         return -1;
     }
 
-    public static bool Restore(long handle, int showCmd, int l, int t, int r, int b) {
+    // Collect device-name -> work-rect for every monitor (used to relocate
+    // maximized windows onto the screen they were saved on).
+    private static Dictionary<string, RECT> _monWork;
+    private static bool CollectMonitor(IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr data) {
+        var mi = new MONITORINFOEX(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEX));
+        if (GetMonitorInfo(hMon, ref mi)) _monWork[mi.szDevice] = mi.rcWork;
+        return true;
+    }
+    private static Dictionary<string, RECT> GetMonitorWorkRects() {
+        _monWork = new Dictionary<string, RECT>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, CollectMonitor, IntPtr.Zero);
+        return _monWork;
+    }
+
+    // Park a (restored) window near the top-left of a monitor's work area.
+    private static void PlaceIn(IntPtr h, RECT work) {
+        int w  = Math.Min(900, work.Right  - work.Left - 40);
+        int ht = Math.Min(650, work.Bottom - work.Top  - 40);
+        SetWindowPos(h, IntPtr.Zero, work.Left + 20, work.Top + 20, w, ht, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    public static bool Restore(long handle, int showCmd, int l, int t, int r, int b, string monitor) {
         IntPtr h = new IntPtr(handle);
         var wp = new WINDOWPLACEMENT(); wp.length = Marshal.SizeOf(wp);
         if (!GetWindowPlacement(h, ref wp)) return false;
+        var normal = new RECT { Left = l, Top = t, Right = r, Bottom = b };
+
+        // Strip a possible " (primary)" suffix written into older saves.
+        if (!string.IsNullOrEmpty(monitor)) {
+            int sp = monitor.IndexOf(' ');
+            if (sp > 0) monitor = monitor.Substring(0, sp);
+        }
+
+        // Maximized windows: physically move the window ACROSS a monitor
+        // boundary into the saved screen, then maximize. A real cross-boundary
+        // move is what makes the shell re-home the taskbar button to that
+        // monitor (mirrors the manual "drag to the other screen and back" fix).
+        // SetWindowPlacement alone repaints the window on the right monitor but
+        // leaves its taskbar button on the monitor it came from.
+        if (showCmd == SW_SHOWMAXIMIZED && !string.IsNullOrEmpty(monitor)) {
+            var rects = GetMonitorWorkRects();
+            RECT target;
+            if (rects.TryGetValue(monitor, out target)) {
+                ShowWindow(h, SW_RESTORE);
+                // Detour via any OTHER monitor first, so the final hop always
+                // crosses into the target even if the window was already there.
+                foreach (var kv in rects) {
+                    if (kv.Key != monitor) { PlaceIn(h, kv.Value); break; }
+                }
+                PlaceIn(h, target);
+                ShowWindow(h, SW_SHOWMAXIMIZED);
+                return true;
+            }
+        }
+
         wp.showCmd = showCmd;
-        wp.rcNormalPosition = new RECT { Left = l, Top = t, Right = r, Bottom = b };
+        wp.rcNormalPosition = normal;
         return SetWindowPlacement(h, ref wp);
     }
 }
@@ -246,7 +305,7 @@ function Invoke-LayoutRestore {
                 Select-Object -First 1
         }
 
-        $restored = ($match -and [WinLayout]::Restore($match.Handle, $s.ShowCmd, $s.L, $s.T, $s.R, $s.B))
+        $restored = ($match -and [WinLayout]::Restore($match.Handle, $s.ShowCmd, $s.L, $s.T, $s.R, $s.B, $s.Monitor))
         if ($restored) { $ok++ } else { $miss++ }
         [pscustomobject]@{
             Proc = $s.Proc; Title = $s.Title; ShowCmd = $s.ShowCmd
