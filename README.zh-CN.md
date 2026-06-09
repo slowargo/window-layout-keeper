@@ -17,7 +17,9 @@
   RDP 布局永远不会覆盖掉好的布局。检测依据是会话的实时**客户端协议类型**（本地控制台
   / RDP）以及连接状态（Active 活动 / Disconnected 断开）。这里*不*使用 `%SESSIONNAME%`
   环境变量——它在登录时就被冻结，即使同一会话被 RDP 接管后仍然显示为 `Console`。
-- 布局以 JSON 形式存储在 `%LOCALAPPDATA%\WindowLayout\<profile>.json`。
+- 布局以 JSON 形式存储在 `%LOCALAPPDATA%\WindowLayout\<profile>.json`。每条记录
+  包含窗口句柄、进程 ID/名称、标题、显示状态（正常/最小化/最大化）、正常位置矩形，
+  以及窗口所在的屏幕。
 
 ## 文件说明
 
@@ -45,6 +47,10 @@ powershell -ExecutionPolicy Bypass -File WindowLayout.ps1 -Action restore
 ```
 
 或者直接双击 `save-layout.cmd` / `restore-layout.cmd`。
+
+手动 save/restore 还会把涉及的窗口**按所在屏幕分组**打印出来，每行显示进程名、状态
+（正常/最小化/最大化）和标题；恢复时额外用 `[ok]` / `[miss]` 标记每个窗口是否成功匹配。
+watcher 周期日志只记数量，避免刷屏。
 
 ### 自动化——二选一
 

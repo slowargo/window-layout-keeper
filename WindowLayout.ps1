@@ -36,6 +36,25 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'WindowLayout.Core.ps1')
 
+# Print the window list grouped by the screen each window lives on. Used only
+# by these manual CLI runs; the watcher logs counts to avoid spamming.
+function Write-LayoutList {
+    param($Windows, [switch]$ShowMatch)
+    $state = @{ 1 = 'normal'; 2 = 'min'; 3 = 'max' }
+    $groups = $Windows |
+        Group-Object { if ($_.Monitor) { $_.Monitor } else { '(unknown screen)' } } |
+        Sort-Object Name
+    foreach ($g in $groups) {
+        Write-Host "  $($g.Name)" -ForegroundColor Cyan
+        foreach ($w in $g.Group) {
+            $st    = if ($state.ContainsKey([int]$w.ShowCmd)) { $state[[int]$w.ShowCmd] } else { "show$($w.ShowCmd)" }
+            $title = if ($w.Title.Length -gt 70) { $w.Title.Substring(0, 67) + '...' } else { $w.Title }
+            $mark  = if ($ShowMatch) { if ($w.Matched) { '[ok]   ' } else { '[miss] ' } } else { '' }
+            Write-Host ("    {0}{1,-16} {2,-7} {3}" -f $mark, $w.Proc, $st, $title)
+        }
+    }
+}
+
 if ($DelaySeconds -gt 0) { Start-Sleep -Seconds $DelaySeconds }
 
 if ($Action -eq 'save') {
@@ -44,6 +63,7 @@ if ($Action -eq 'save') {
         Write-Warning "Skipping save: $($r.Reason). Use -Force to override."
     } else {
         Write-Host "Saved $($r.Count) windows -> $($r.Path)"
+        Write-LayoutList -Windows $r.Windows
     }
     return
 }
@@ -55,4 +75,5 @@ if ($r.Missing) {
     Write-Warning "Skipping restore: $($r.Reason). Use -Force to override."
 } else {
     Write-Host "Restored $($r.Ok) windows ($($r.Miss) not matched) from $($r.Path)"
+    Write-LayoutList -Windows $r.Windows -ShowMatch
 }

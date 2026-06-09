@@ -19,6 +19,7 @@ public class WinInfo {
     public string Title;
     public int   ShowCmd;
     public int   L, T, R, B;   // rcNormalPosition
+    public string Monitor;     // device name of the screen the window is on
 }
 
 public static class WinLayout {
@@ -32,6 +33,8 @@ public static class WinLayout {
     [DllImport("user32.dll")] private static extern int  GetWindowLong(IntPtr h, int idx);
     [DllImport("user32.dll")] private static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
     [DllImport("user32.dll")] private static extern bool SetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr h, int flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr hMon, ref MONITORINFOEX mi);
     [DllImport("dwmapi.dll")] private static extern int  DwmGetWindowAttribute(IntPtr h, int attr, out int val, int size);
     [DllImport("wtsapi32.dll")] private static extern bool WTSQuerySessionInformation(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
     [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr p);
@@ -44,10 +47,19 @@ public static class WinLayout {
         public POINT ptMinPosition, ptMaxPosition;
         public RECT  rcNormalPosition;
     }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MONITORINFOEX {
+        public int  cbSize;
+        public RECT rcMonitor, rcWork;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice;
+    }
 
     private const int GWL_EXSTYLE     = -20;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
     private const int DWMWA_CLOAKED   = 14;   // hidden/virtual-desktop windows (UWP ghosts)
+    private const int MONITOR_DEFAULTTONEAREST = 2;
+    private const int MONITORINFOF_PRIMARY     = 1;
 
     public static List<WinInfo> GetWindows() {
         var list = new List<WinInfo>();
@@ -66,13 +78,21 @@ public static class WinLayout {
             var wp = new WINDOWPLACEMENT(); wp.length = Marshal.SizeOf(wp);
             if (!GetWindowPlacement(h, ref wp)) return true;
 
+            string monitor = "";
+            var mi = new MONITORINFOEX(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEX));
+            if (GetMonitorInfo(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), ref mi)) {
+                monitor = mi.szDevice;
+                if ((mi.dwFlags & MONITORINFOF_PRIMARY) != 0) monitor += " (primary)";
+            }
+
             list.Add(new WinInfo {
                 Handle  = h.ToInt64(),
                 Pid     = pid,
                 Title   = sb.ToString(),
                 ShowCmd = wp.showCmd,
                 L = wp.rcNormalPosition.Left,  T = wp.rcNormalPosition.Top,
-                R = wp.rcNormalPosition.Right, B = wp.rcNormalPosition.Bottom
+                R = wp.rcNormalPosition.Right, B = wp.rcNormalPosition.Bottom,
+                Monitor = monitor
             });
             return true;
         }, IntPtr.Zero);
@@ -178,11 +198,12 @@ function Invoke-LayoutSave {
             Title   = $w.Title
             ShowCmd = $w.ShowCmd
             L = $w.L; T = $w.T; R = $w.R; B = $w.B
+            Monitor = $w.Monitor
         }
     }
     $file = Get-LayoutStorePath $ProfileName
     $data | ConvertTo-Json -Depth 4 | Set-Content -Path $file -Encoding UTF8
-    return [pscustomobject]@{ Action = 'save'; Skipped = $false; Count = $data.Count; Path = $file }
+    return [pscustomobject]@{ Action = 'save'; Skipped = $false; Count = $data.Count; Path = $file; Windows = @($data) }
 }
 
 # Restore the last saved layout. Returns an object describing the outcome.
@@ -210,7 +231,7 @@ function Invoke-LayoutRestore {
     $current = [WinLayout]::GetWindows()
     $ok = 0; $miss = 0
 
-    foreach ($s in $saved) {
+    $results = foreach ($s in $saved) {
         $match = $null
         # 1) Exact handle match (same session, RDP toggle case). Verify the handle
         #    was not recycled by a different process.
@@ -225,11 +246,12 @@ function Invoke-LayoutRestore {
                 Select-Object -First 1
         }
 
-        if ($match -and [WinLayout]::Restore($match.Handle, $s.ShowCmd, $s.L, $s.T, $s.R, $s.B)) {
-            $ok++
-        } else {
-            $miss++
+        $restored = ($match -and [WinLayout]::Restore($match.Handle, $s.ShowCmd, $s.L, $s.T, $s.R, $s.B))
+        if ($restored) { $ok++ } else { $miss++ }
+        [pscustomobject]@{
+            Proc = $s.Proc; Title = $s.Title; ShowCmd = $s.ShowCmd
+            Monitor = $s.Monitor; Matched = [bool]$restored
         }
     }
-    return [pscustomobject]@{ Action = 'restore'; Missing = $false; Ok = $ok; Miss = $miss; Path = $file }
+    return [pscustomobject]@{ Action = 'restore'; Missing = $false; Ok = $ok; Miss = $miss; Path = $file; Windows = @($results) }
 }

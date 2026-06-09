@@ -23,6 +23,9 @@ snapshots a good layout and puts it back.
   is *not* used — it is frozen at logon and still reads `Console` even after an
   RDP client takes over the same session.
 - Layouts are stored as JSON under `%LOCALAPPDATA%\WindowLayout\<profile>.json`.
+  Each entry records the window handle, process id/name, title, show state
+  (normal/min/max), the normal-position rectangle, and the screen the window
+  was on.
 
 ## Files
 
@@ -50,6 +53,11 @@ powershell -ExecutionPolicy Bypass -File WindowLayout.ps1 -Action restore
 ```
 
 Or just double-click `save-layout.cmd` / `restore-layout.cmd`.
+
+A manual save/restore also prints the affected windows grouped by the screen
+they live on, with each window's process, state (normal/min/max), and title;
+restore additionally marks each window `[ok]` or `[miss]`. The watcher logs only
+counts, to avoid spamming.
 
 ### Automatic — choose one approach
 
