@@ -1,0 +1,197 @@
+#requires -version 5.1
+<#
+    WindowLayout core library — shared by WindowLayout.ps1 (CLI) and
+    Watch-Layout.ps1 (foreground watcher). Dot-source this file; it only
+    defines a type and functions, with no side effects of its own.
+#>
+
+# Define the native interop type once per session.
+if (-not ('WinLayout' -as [type])) {
+    Add-Type -ErrorAction Stop @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public class WinInfo {
+    public long Handle;
+    public uint  Pid;
+    public string Title;
+    public int   ShowCmd;
+    public int   L, T, R, B;   // rcNormalPosition
+}
+
+public static class WinLayout {
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr p);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] private static extern int  GetWindowTextLength(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] private static extern int  GetWindowLong(IntPtr h, int idx);
+    [DllImport("user32.dll")] private static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
+    [DllImport("user32.dll")] private static extern bool SetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
+    [DllImport("dwmapi.dll")] private static extern int  DwmGetWindowAttribute(IntPtr h, int attr, out int val, int size);
+    [DllImport("wtsapi32.dll")] private static extern bool WTSQuerySessionInformation(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr p);
+
+    [StructLayout(LayoutKind.Sequential)] private struct RECT  { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WINDOWPLACEMENT {
+        public int length, flags, showCmd;
+        public POINT ptMinPosition, ptMaxPosition;
+        public RECT  rcNormalPosition;
+    }
+
+    private const int GWL_EXSTYLE     = -20;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int DWMWA_CLOAKED   = 14;   // hidden/virtual-desktop windows (UWP ghosts)
+
+    public static List<WinInfo> GetWindows() {
+        var list = new List<WinInfo>();
+        EnumWindows((h, p) => {
+            if (!IsWindowVisible(h)) return true;
+            int len = GetWindowTextLength(h);
+            if (len == 0) return true;
+            if ((GetWindowLong(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return true;
+            int cloaked = 0;
+            DwmGetWindowAttribute(h, DWMWA_CLOAKED, out cloaked, sizeof(int));
+            if (cloaked != 0) return true;
+
+            var sb = new StringBuilder(len + 1);
+            GetWindowText(h, sb, sb.Capacity);
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            var wp = new WINDOWPLACEMENT(); wp.length = Marshal.SizeOf(wp);
+            if (!GetWindowPlacement(h, ref wp)) return true;
+
+            list.Add(new WinInfo {
+                Handle  = h.ToInt64(),
+                Pid     = pid,
+                Title   = sb.ToString(),
+                ShowCmd = wp.showCmd,
+                L = wp.rcNormalPosition.Left,  T = wp.rcNormalPosition.Top,
+                R = wp.rcNormalPosition.Right, B = wp.rcNormalPosition.Bottom
+            });
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    // WTSConnectState for a session. 0 = WTSActive, 4 = WTSDisconnected.
+    // When an RDP client connects, the physical console session flips to
+    // Disconnected, which is how we detect "do not save now".
+    public static int GetConnectState(int sessionId) {
+        IntPtr buf; int bytes;
+        const int WTSConnectState = 8;
+        if (WTSQuerySessionInformation(IntPtr.Zero, sessionId, WTSConnectState, out buf, out bytes) && buf != IntPtr.Zero) {
+            int state = Marshal.ReadInt32(buf);
+            WTSFreeMemory(buf);
+            return state;
+        }
+        return -1;
+    }
+
+    public static bool Restore(long handle, int showCmd, int l, int t, int r, int b) {
+        IntPtr h = new IntPtr(handle);
+        var wp = new WINDOWPLACEMENT(); wp.length = Marshal.SizeOf(wp);
+        if (!GetWindowPlacement(h, ref wp)) return false;
+        wp.showCmd = showCmd;
+        wp.rcNormalPosition = new RECT { Left = l, Top = t, Right = r, Bottom = b };
+        return SetWindowPlacement(h, ref wp);
+    }
+}
+"@
+}
+
+function Get-LayoutStorePath {
+    param([string]$ProfileName = 'default')
+    $dir = Join-Path $env:LOCALAPPDATA 'WindowLayout'
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+    return (Join-Path $dir "$ProfileName.json")
+}
+
+# Map pid -> process name once (cheap, avoids per-window Get-Process calls).
+function Get-PidNameMap {
+    $map = @{}
+    foreach ($p in Get-Process) { $map[[uint32]$p.Id] = $p.ProcessName }
+    return $map
+}
+
+# WTSConnectState of the current process's session (0 = Active, 4 = Disconnected).
+function Get-CurrentConnectState {
+    $sid = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    return [WinLayout]::GetConnectState($sid)
+}
+
+# True only on the local console session while it is active.
+function Test-LocalActiveSession {
+    return ($env:SESSIONNAME -eq 'Console' -and (Get-CurrentConnectState) -eq 0)
+}
+
+# Save the current layout. Returns an object describing the outcome.
+function Invoke-LayoutSave {
+    param([string]$ProfileName = 'default', [switch]$Force)
+
+    if (-not $Force -and -not (Test-LocalActiveSession)) {
+        return [pscustomobject]@{
+            Action = 'save'; Skipped = $true; Count = 0
+            Reason = "session not local+active (SESSIONNAME=$env:SESSIONNAME, ConnectState=$(Get-CurrentConnectState))"
+        }
+    }
+
+    $procs = Get-PidNameMap
+    $wins  = [WinLayout]::GetWindows()
+    $data  = foreach ($w in $wins) {
+        [pscustomobject]@{
+            Handle  = $w.Handle
+            Pid     = $w.Pid
+            Proc    = $procs[[uint32]$w.Pid]
+            Title   = $w.Title
+            ShowCmd = $w.ShowCmd
+            L = $w.L; T = $w.T; R = $w.R; B = $w.B
+        }
+    }
+    $file = Get-LayoutStorePath $ProfileName
+    $data | ConvertTo-Json -Depth 4 | Set-Content -Path $file -Encoding UTF8
+    return [pscustomobject]@{ Action = 'save'; Skipped = $false; Count = $data.Count; Path = $file }
+}
+
+# Restore the last saved layout. Returns an object describing the outcome.
+function Invoke-LayoutRestore {
+    param([string]$ProfileName = 'default')
+
+    $file = Get-LayoutStorePath $ProfileName
+    if (-not (Test-Path $file)) {
+        return [pscustomobject]@{ Action = 'restore'; Missing = $true; Ok = 0; Miss = 0; Path = $file }
+    }
+
+    $saved   = Get-Content $file -Raw | ConvertFrom-Json
+    $procs   = Get-PidNameMap
+    $current = [WinLayout]::GetWindows()
+    $ok = 0; $miss = 0
+
+    foreach ($s in $saved) {
+        $match = $null
+        # 1) Exact handle match (same session, RDP toggle case). Verify the handle
+        #    was not recycled by a different process.
+        $byHandle = $current | Where-Object { $_.Handle -eq $s.Handle } | Select-Object -First 1
+        if ($byHandle -and $procs[[uint32]$byHandle.Pid] -eq $s.Proc) {
+            $match = $byHandle
+        }
+        # 2) Fallback: same process name + same title (post-reboot recreated window).
+        if (-not $match) {
+            $match = $current |
+                Where-Object { $procs[[uint32]$_.Pid] -eq $s.Proc -and $_.Title -eq $s.Title } |
+                Select-Object -First 1
+        }
+
+        if ($match -and [WinLayout]::Restore($match.Handle, $s.ShowCmd, $s.L, $s.T, $s.R, $s.B)) {
+            $ok++
+        } else {
+            $miss++
+        }
+    }
+    return [pscustomobject]@{ Action = 'restore'; Missing = $false; Ok = $ok; Miss = $miss; Path = $file }
+}
