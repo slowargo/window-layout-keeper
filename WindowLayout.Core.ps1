@@ -93,6 +93,22 @@ public static class WinLayout {
         return -1;
     }
 
+    // WTSClientProtocolType for a session. 0 = local console, 1 = legacy/ICA,
+    // 2 = RDP. This is the LIVE protocol of the session, unlike the
+    // %SESSIONNAME% env var which is frozen at logon: when an RDP client
+    // reconnects the same user's console session, %SESSIONNAME% still reads
+    // "Console" but this flips to 2. The returned value is a USHORT.
+    public static int GetClientProtocolType(int sessionId) {
+        IntPtr buf; int bytes;
+        const int WTSClientProtocolType = 16;
+        if (WTSQuerySessionInformation(IntPtr.Zero, sessionId, WTSClientProtocolType, out buf, out bytes) && buf != IntPtr.Zero) {
+            int proto = Marshal.ReadInt16(buf);
+            WTSFreeMemory(buf);
+            return proto;
+        }
+        return -1;
+    }
+
     public static bool Restore(long handle, int showCmd, int l, int t, int r, int b) {
         IntPtr h = new IntPtr(handle);
         var wp = new WINDOWPLACEMENT(); wp.length = Marshal.SizeOf(wp);
@@ -125,9 +141,20 @@ function Get-CurrentConnectState {
     return [WinLayout]::GetConnectState($sid)
 }
 
+# WTSClientProtocolType of the current process's session
+# (0 = local console, 1 = ICA, 2 = RDP).
+function Get-CurrentClientProtocol {
+    $sid = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    return [WinLayout]::GetClientProtocolType($sid)
+}
+
 # True only on the local console session while it is active.
+# We probe the LIVE protocol type rather than $env:SESSIONNAME: when an RDP
+# client takes over the same user's console session, the env var is still
+# frozen at "Console" from logon, so it would wrongly report local. Protocol
+# type flips to 2 (RDP) in that case and is the reliable signal.
 function Test-LocalActiveSession {
-    return ($env:SESSIONNAME -eq 'Console' -and (Get-CurrentConnectState) -eq 0)
+    return ((Get-CurrentClientProtocol) -eq 0 -and (Get-CurrentConnectState) -eq 0)
 }
 
 # Save the current layout. Returns an object describing the outcome.
@@ -137,7 +164,7 @@ function Invoke-LayoutSave {
     if (-not $Force -and -not (Test-LocalActiveSession)) {
         return [pscustomobject]@{
             Action = 'save'; Skipped = $true; Count = 0
-            Reason = "session not local+active (SESSIONNAME=$env:SESSIONNAME, ConnectState=$(Get-CurrentConnectState))"
+            Reason = "session not local+active (Protocol=$(Get-CurrentClientProtocol) [0=console,2=RDP], ConnectState=$(Get-CurrentConnectState))"
         }
     }
 

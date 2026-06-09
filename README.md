@@ -18,8 +18,10 @@ snapshots a good layout and puts it back.
   *process name + window title* for windows that were recreated after a reboot.
 - Saving is guarded: by default it only happens on the **local console session
   while it is active**, so a scrambled RDP layout never overwrites a good one.
-  The connect-state of the session (Active vs. Disconnected) is what drives the
-  detection.
+  Detection uses the session's live **client protocol type** (console vs. RDP)
+  plus its connect-state (Active vs. Disconnected). The `%SESSIONNAME%` env var
+  is *not* used — it is frozen at logon and still reads `Console` even after an
+  RDP client takes over the same session.
 - Layouts are stored as JSON under `%LOCALAPPDATA%\WindowLayout\<profile>.json`.
 
 ## Files

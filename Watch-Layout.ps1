@@ -53,8 +53,11 @@ try {
         $state = Get-CurrentConnectState
 
         # --- restore on Disconnected(or other) -> Active edge ---------------
-        if ($prevState -ne 0 -and $state -eq 0) {
-            Write-Log "Session became active (was state=$prevState). Restoring in ${RestoreDelaySeconds}s..."
+        # Guard on protocol type: this edge also fires when an RDP client
+        # connects (Disconnected -> Active on RDP). We only want to restore
+        # when the LOCAL console came back, i.e. protocol type 0.
+        if ($prevState -ne 0 -and $state -eq 0 -and (Get-CurrentClientProtocol) -eq 0) {
+            Write-Log "Local console became active (was state=$prevState). Restoring in ${RestoreDelaySeconds}s..."
             if ($RestoreDelaySeconds -gt 0) { Start-Sleep -Seconds $RestoreDelaySeconds }
             $r = Invoke-LayoutRestore -ProfileName $ProfileName
             if ($r.Missing) {
