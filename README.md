@@ -1,0 +1,107 @@
+# WindowLayout
+
+*[English](README.md) | [简体中文](README.zh-CN.md)*
+
+Save and restore the position, size, and state of all top-level windows on
+Windows. Built for the **"RDP in → local login → layout scrambled"** problem: when
+an RDP client connects to a machine and changes the monitor topology, returning
+to the physical console leaves every window crammed onto one screen. This tool
+snapshots a good layout and puts it back.
+
+## How it works
+
+- Uses the Win32 `GetWindowPlacement` / `SetWindowPlacement` APIs, so positions
+  are saved and restored in the **same coordinate space**. Maximized windows and
+  windows on secondary monitors are handled correctly.
+- When RDP toggles the monitor topology, the window **handle does not change**,
+  so restore matches by handle first (fast and exact), then falls back to
+  *process name + window title* for windows that were recreated after a reboot.
+- Saving is guarded: by default it only happens on the **local console session
+  while it is active**, so a scrambled RDP layout never overwrites a good one.
+  The connect-state of the session (Active vs. Disconnected) is what drives the
+  detection.
+- Layouts are stored as JSON under `%LOCALAPPDATA%\WindowLayout\<profile>.json`.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `WindowLayout.Core.ps1` | Shared core library (native interop + save/restore logic). No side effects. |
+| `WindowLayout.ps1` | CLI wrapper: `-Action save` / `-Action restore`. |
+| `Watch-Layout.ps1` | Foreground watcher — one polling loop that auto-saves and auto-restores. No admin needed. |
+| `Install-Tasks.ps1` | Register two Scheduled Tasks (AutoSave + RestoreOnUnlock). Run elevated. |
+| `Uninstall-Tasks.ps1` | Remove those scheduled tasks. Run elevated. |
+| `save-layout.cmd` | Double-click to save the current layout (forces past the local-session guard). |
+| `restore-layout.cmd` | Double-click to restore the last saved layout. |
+| `watch-layout.cmd` | Double-click to start the foreground watcher; extra args pass through. |
+
+## Quick start
+
+### CLI (manual)
+
+```powershell
+# Save the current layout
+powershell -ExecutionPolicy Bypass -File WindowLayout.ps1 -Action save
+
+# Restore the last saved layout
+powershell -ExecutionPolicy Bypass -File WindowLayout.ps1 -Action restore
+```
+
+Or just double-click `save-layout.cmd` / `restore-layout.cmd`.
+
+### Automatic — choose one approach
+
+You have two ways to automate this. Pick **one**.
+
+**Option A — Foreground watcher (no admin):**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Watch-Layout.ps1
+# or with custom timing:
+powershell -ExecutionPolicy Bypass -File Watch-Layout.ps1 -SaveIntervalMinutes 1 -PollSeconds 3
+```
+
+Keep the window open (e.g. drop `watch-layout.cmd` into `shell:startup`). It
+auto-saves on an interval while you are local+active, and auto-restores on the
+**Disconnected → Active** edge (the moment you return from RDP).
+
+**Option B — Scheduled Tasks (set-and-forget, needs admin once):**
+
+```powershell
+# Run from an ELEVATED PowerShell
+powershell -ExecutionPolicy Bypass -File Install-Tasks.ps1
+```
+
+This registers:
+
+- `WindowLayout-AutoSave` — saves the layout every N minutes (skips RDP /
+  disconnected sessions automatically).
+- `WindowLayout-RestoreOnUnlock` — restores the layout when you unlock the
+  workstation.
+
+Inspect with `Get-ScheduledTask WindowLayout-*`, remove with
+`.\Uninstall-Tasks.ps1`.
+
+## Parameters
+
+| Script | Parameter | Default | Meaning |
+| --- | --- | --- | --- |
+| `WindowLayout.ps1` | `-Action` | *(required)* | `save` or `restore`. |
+| | `-ProfileName` | `default` | Named layout profile (separate JSON file). |
+| | `-Force` | off | Save even when not on the local active session. |
+| | `-DelaySeconds` | `0` | Wait before acting (lets monitor topology settle). |
+| `Watch-Layout.ps1` | `-SaveIntervalMinutes` | `2` | How often to auto-save. |
+| | `-PollSeconds` | `5` | Connect-state polling interval. |
+| | `-RestoreDelaySeconds` | `2` | Delay before restoring after the active edge. |
+| `Install-Tasks.ps1` | `-SaveIntervalMinutes` | `2` | AutoSave interval. |
+| | `-RestoreDelaySeconds` | `2` | Delay before restore on unlock. |
+
+## Notes & limitations
+
+- **Lock/unlock vs. RDP:** a plain local lock/unlock does *not* change the
+  session connect-state and is intentionally ignored — the layout is not
+  disturbed in that case. Restore fires only on the RDP-return edge (scheduled
+  tasks additionally fire on unlock).
+- Requires PowerShell 5.1+ (Windows built-in).
+- Tool windows and cloaked / virtual-desktop "ghost" windows are skipped when
+  enumerating, to avoid moving things that aren't real top-level windows.
