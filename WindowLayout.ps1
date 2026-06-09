@@ -24,8 +24,9 @@ param(
     [Parameter(Mandatory)][ValidateSet('save', 'restore')]
     [string]$Action,
     [string]$ProfileName = 'default',
-    # Allow saving even when NOT on the local console session (e.g. over RDP).
-    # Off by default so we never overwrite a good layout with a scrambled one.
+    # Allow saving/restoring even when NOT on the local console session (e.g.
+    # over RDP). Off by default so we never overwrite a good layout with a
+    # scrambled one, nor scramble an RDP layout with the locally-saved one.
     [switch]$Force,
     # Wait this many seconds before acting. Used by the unlock trigger so the
     # monitor topology has settled before we restore.
@@ -47,9 +48,11 @@ if ($Action -eq 'save') {
     return
 }
 
-$r = Invoke-LayoutRestore -ProfileName $ProfileName
+$r = Invoke-LayoutRestore -ProfileName $ProfileName -Force:$Force
 if ($r.Missing) {
     Write-Warning "No saved layout at $($r.Path). Run with -Action save first."
+} elseif ($r.Skipped) {
+    Write-Warning "Skipping restore: $($r.Reason). Use -Force to override."
 } else {
     Write-Host "Restored $($r.Ok) windows ($($r.Miss) not matched) from $($r.Path)"
 }

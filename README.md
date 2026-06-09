@@ -104,6 +104,11 @@ Inspect with `Get-ScheduledTask WindowLayout-*`, remove with
   session connect-state and is intentionally ignored — the layout is not
   disturbed in that case. Restore fires only on the RDP-return edge (scheduled
   tasks additionally fire on unlock).
+- **Restore is guarded too:** like save, restore is skipped unless you are on
+  the local console session, so unlocking or reconnecting *inside* an RDP
+  session never scrambles the remote layout with the locally-saved one. The
+  manual `restore-layout.cmd` (and `WindowLayout.ps1 -Action restore -Force`)
+  overrides this guard.
 - Requires PowerShell 5.1+ (Windows built-in).
 - Tool windows and cloaked / virtual-desktop "ghost" windows are skipped when
   enumerating, to avoid moving things that aren't real top-level windows.

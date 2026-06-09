@@ -95,6 +95,9 @@ powershell -ExecutionPolicy Bypass -File Install-Tasks.ps1
 - **锁定/解锁 vs. RDP：** 单纯的本地锁定/解锁*不会*改变会话连接状态，会被有意忽略
   ——这种情况下布局并不会被打乱。恢复仅在从 RDP 返回的边沿触发（计划任务方式额外
   会在解锁时触发）。
+- **恢复同样有保护：** 与保存一样，除非处于本地控制台会话，否则恢复会被跳过——这样
+  在 RDP 会话*内部*解锁或重连时，绝不会用本地保存的布局打乱远程布局。手动的
+  `restore-layout.cmd`（即 `WindowLayout.ps1 -Action restore -Force`）可覆盖此保护。
 - 需要 PowerShell 5.1+（Windows 自带）。
 - 枚举窗口时会跳过工具窗口（tool window）以及被隐藏的 / 虚拟桌面的"幽灵"窗口，
   以避免移动那些并非真正顶层窗口的对象。

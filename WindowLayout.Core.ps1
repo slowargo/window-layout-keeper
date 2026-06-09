@@ -186,8 +186,19 @@ function Invoke-LayoutSave {
 }
 
 # Restore the last saved layout. Returns an object describing the outcome.
+# Guarded the same way as save: by default it only applies on the local
+# console session while active, so unlocking/reconnecting inside an RDP session
+# never scrambles the remote layout with the locally-saved one. -Force overrides
+# (used by the manual restore command).
 function Invoke-LayoutRestore {
-    param([string]$ProfileName = 'default')
+    param([string]$ProfileName = 'default', [switch]$Force)
+
+    if (-not $Force -and -not (Test-LocalActiveSession)) {
+        return [pscustomobject]@{
+            Action = 'restore'; Skipped = $true; Ok = 0; Miss = 0
+            Reason = "session not local+active (Protocol=$(Get-CurrentClientProtocol) [0=console,2=RDP], ConnectState=$(Get-CurrentConnectState))"
+        }
+    }
 
     $file = Get-LayoutStorePath $ProfileName
     if (-not (Test-Path $file)) {
