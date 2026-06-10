@@ -1,4 +1,4 @@
-# WindowLayout（窗口布局保存/恢复）
+# window-layout-keeper（窗口布局保存/恢复）
 
 *[English](README.md) | [简体中文](README.zh-CN.md)*
 
