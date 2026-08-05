@@ -28,6 +28,12 @@ snapshots a good layout and puts it back.
   plus its connect-state (Active vs. Disconnected). The `%SESSIONNAME%` env var
   is *not* used — it is frozen at logon and still reads `Console` even after an
   RDP client takes over the same session.
+- The watcher **debounces** that signal (`-StableSamples`): it must read
+  local+active on several consecutive polls before acting. The two underlying
+  queries are not atomic, and an RDP disconnect/reconnect briefly looks like
+  "protocol cleared (console) + still Active" — a single sample can therefore
+  report local while you are still remote. The streak resets instantly on any
+  non-local sample, so the watcher stays quick to pause and slow to resume.
 - Layouts are stored as JSON under `%LOCALAPPDATA%\WindowLayout\<profile>.json`.
   Each entry records the window handle, process id/name, title, show state
   (normal/min/max), the normal-position rectangle, and the screen the window
@@ -109,6 +115,7 @@ Inspect with `Get-ScheduledTask WindowLayout-*`, remove with
 | `Watch-Layout.ps1` | `-SaveIntervalMinutes` | `2` | How often to auto-save. |
 | | `-PollSeconds` | `5` | Connect-state polling interval. |
 | | `-RestoreDelaySeconds` | `2` | Delay before restoring after the active edge. |
+| | `-StableSamples` | `3` | Consecutive polls that must read local+active before it counts. Costs `StableSamples × PollSeconds` of latency on a real return. |
 | `Install-Tasks.ps1` | `-SaveIntervalMinutes` | `2` | AutoSave interval. |
 | | `-RestoreDelaySeconds` | `2` | Delay before restore on unlock. |
 

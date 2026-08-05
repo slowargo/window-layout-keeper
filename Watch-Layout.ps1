@@ -21,6 +21,16 @@
     local lock/unlock does NOT change this signal and is intentionally ignored,
     because the layout is not disturbed in that case.
 
+    The signal is DEBOUNCED (-StableSamples): it must hold for several
+    consecutive polls before it counts as local. Rationale: the two WTS reads
+    behind it are not atomic, and an RDP disconnect/reconnect briefly presents
+    "protocol cleared (0) + still Active (0)", which reads as local console.
+    Because a paused save keeps its timer due and retries every poll, the guard
+    is evaluated thousands of times over a long RDP session, so such a glitch
+    is eventually hit — once was enough to overwrite the good local layout with
+    the RDP one and then restore that on return. The streak resets instantly on
+    any non-local sample, so we stay quick to pause and slow to resume.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File Watch-Layout.ps1
     powershell -ExecutionPolicy Bypass -File Watch-Layout.ps1 -SaveIntervalMinutes 1 -PollSeconds 3
@@ -32,7 +42,12 @@ param(
     [int]   $PollSeconds         = 5,
     # Pause before restoring after the active edge, so the monitor topology
     # has settled.
-    [int]   $RestoreDelaySeconds = 2
+    [int]   $RestoreDelaySeconds = 2,
+    # Consecutive polls that must report "local console + active" before we
+    # believe it. Guards against the RDP transition glitch (see .NOTES).
+    # Costs StableSamples * PollSeconds of extra latency on a real return.
+    [ValidateRange(1, 100)]
+    [int]   $StableSamples       = 3
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,15 +59,19 @@ function Write-Log {
 }
 
 Write-Host "WindowLayout watcher started." -ForegroundColor Cyan
-Write-Host ("  profile=$ProfileName  save every ${SaveIntervalMinutes}m  poll ${PollSeconds}s  restore delay ${RestoreDelaySeconds}s")
+Write-Host ("  profile=$ProfileName  save every ${SaveIntervalMinutes}m  poll ${PollSeconds}s  restore delay ${RestoreDelaySeconds}s  stable samples ${StableSamples}")
 Write-Host "  Press Ctrl+C to stop.`n"
 
 # Seed state so we don't fire a restore on startup. Force the first save to be
 # due immediately by backdating the timer. We track "local console active"
 # (the same signal the save guard uses) rather than raw connect-state, so the
 # restore trigger can't disagree with the save guard and miss an RDP return.
-$prevLocal  = Test-LocalActiveSession
-$lastSave   = (Get-Date).AddMinutes(-$SaveIntervalMinutes)
+# Seed the streak as already-satisfied when we start local, so a watcher
+# launched from the console can save right away instead of waiting out the
+# debounce.
+$localStreak = if ((Get-SessionState).IsLocalActive) { $StableSamples } else { 0 }
+$prevLocal   = ($localStreak -ge $StableSamples)
+$lastSave    = (Get-Date).AddMinutes(-$SaveIntervalMinutes)
 # Tracks whether we've already logged the "save paused" edge, so we don't spam
 # the message on every poll while sitting on an RDP / disconnected session.
 $savePaused = $false
@@ -63,7 +82,16 @@ try {
         # locked file, a flaky window/WTS call) must not tear down the whole
         # watcher. Log it and keep polling.
         try {
-            $local = Test-LocalActiveSession
+            # One snapshot per poll, so the verdict and the logged values agree.
+            # The streak is capped at StableSamples: it only has to answer
+            # "confirmed?", and an uncapped counter would grow without bound.
+            $sess = Get-SessionState
+            if ($sess.IsLocalActive) {
+                if ($localStreak -lt $StableSamples) { $localStreak++ }
+            } else {
+                $localStreak = 0
+            }
+            $local = ($localStreak -ge $StableSamples)
 
             # --- restore when the local console becomes active again --------
             # Rising edge of "local console + active". Using the SAME signal as
@@ -78,7 +106,7 @@ try {
             # save file) doesn't leave the edge armed and re-fire every poll.
             $prevLocal = $local
             if ($restoreEdge) {
-                Write-Log "Local console became active. Restoring in ${RestoreDelaySeconds}s..."
+                Write-Log "Local console became active ($($sess.Detail)). Restoring in ${RestoreDelaySeconds}s..."
                 if ($RestoreDelaySeconds -gt 0) { Start-Sleep -Seconds $RestoreDelaySeconds }
                 $r = Invoke-LayoutRestore -ProfileName $ProfileName
                 if ($r.Missing) {
@@ -94,16 +122,32 @@ try {
 
             # --- periodic save while local + active -------------------------
             if (((Get-Date) - $lastSave).TotalMinutes -ge $SaveIntervalMinutes) {
-                $s = Invoke-LayoutSave -ProfileName $ProfileName
-                if (-not $s.Skipped) {
-                    if ($savePaused) { Write-Log "Save resumed (local console active)."; $savePaused = $false }
-                    Write-Log "Saved $($s.Count) windows."
-                    $lastSave = Get-Date
-                } elseif (-not $savePaused) {
+                if (-not $local) {
                     # Edge-triggered: this branch fires every poll on RDP, so log
                     # the pause once and keep the timer due to retry silently.
-                    Write-Log "Save paused: $($s.Reason)."
-                    $savePaused = $true
+                    # Log the streak too - one that keeps resetting to 0 right
+                    # after reaching 1 or 2 is the transition-glitch signature.
+                    if (-not $savePaused) {
+                        Write-Log "Save paused: session not stably local+active ($($sess.Detail), streak=$localStreak/$StableSamples)."
+                        $savePaused = $true
+                    }
+                } else {
+                    $s = Invoke-LayoutSave -ProfileName $ProfileName
+                    if (-not $s.Skipped) {
+                        if ($savePaused) {
+                            Write-Log ("Save resumed (local console active, confirmed over {0} polls / {1}s; {2})." -f $StableSamples, ($StableSamples * $PollSeconds), $sess.Detail)
+                            $savePaused = $false
+                        }
+                        Write-Log "Saved $($s.Count) windows."
+                        $lastSave = Get-Date
+                    } elseif (-not $savePaused) {
+                        # The debounce said stable but the save's own guard
+                        # disagreed, i.e. the session flipped between the two
+                        # probes. Skipping is the safe direction; report the
+                        # values the save actually saw.
+                        Write-Log "Save paused: $($s.Reason)."
+                        $savePaused = $true
+                    }
                 }
             }
         }

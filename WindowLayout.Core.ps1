@@ -227,23 +227,49 @@ function Get-CurrentClientProtocol {
     return [WinLayout]::GetClientProtocolType($sid)
 }
 
+# One snapshot of the session signals plus the derived verdict. Callers must
+# use this instead of querying the two values separately: the reads are NOT
+# atomic, and during an RDP disconnect/reconnect there is a window where the
+# client protocol info is already cleared (reads 0 = console) while the session
+# is still flagged Active (reads 0), so two independent queries can disagree
+# with each other and fabricate a "local console" verdict. Taking one snapshot
+# at least guarantees the logged values are the ones the decision was made on.
+function Get-SessionState {
+    $proto = Get-CurrentClientProtocol
+    $state = Get-CurrentConnectState
+    return [pscustomobject]@{
+        Protocol      = $proto
+        ConnectState  = $state
+        IsLocalActive = ($proto -eq 0 -and $state -eq 0)
+        Detail        = "Protocol=$proto [0=console,2=RDP], ConnectState=$state"
+    }
+}
+
 # True only on the local console session while it is active.
 # We probe the LIVE protocol type rather than $env:SESSIONNAME: when an RDP
 # client takes over the same user's console session, the env var is still
 # frozen at "Console" from logon, so it would wrongly report local. Protocol
 # type flips to 2 (RDP) in that case and is the reliable signal.
+#
+# NOTE: this is an INSTANTANEOUS probe and can therefore be fooled by the
+# transition glitch described in Get-SessionState. Long-running callers that
+# poll should debounce it (see Watch-Layout.ps1 -StableSamples) instead of
+# acting on a single sample.
 function Test-LocalActiveSession {
-    return ((Get-CurrentClientProtocol) -eq 0 -and (Get-CurrentConnectState) -eq 0)
+    return (Get-SessionState).IsLocalActive
 }
 
 # Save the current layout. Returns an object describing the outcome.
 function Invoke-LayoutSave {
     param([string]$ProfileName = 'default', [switch]$Force)
 
-    if (-not $Force -and -not (Test-LocalActiveSession)) {
+    # Single snapshot: the reason string must report the very values the guard
+    # decided on, not fresh reads taken after the fact.
+    $sess = Get-SessionState
+    if (-not $Force -and -not $sess.IsLocalActive) {
         return [pscustomobject]@{
             Action = 'save'; Skipped = $true; Count = 0
-            Reason = "session not local+active (Protocol=$(Get-CurrentClientProtocol) [0=console,2=RDP], ConnectState=$(Get-CurrentConnectState))"
+            Reason = "session not local+active ($($sess.Detail))"
         }
     }
 
@@ -273,10 +299,11 @@ function Invoke-LayoutSave {
 function Invoke-LayoutRestore {
     param([string]$ProfileName = 'default', [switch]$Force)
 
-    if (-not $Force -and -not (Test-LocalActiveSession)) {
+    $sess = Get-SessionState
+    if (-not $Force -and -not $sess.IsLocalActive) {
         return [pscustomobject]@{
             Action = 'restore'; Skipped = $true; Ok = 0; Miss = 0
-            Reason = "session not local+active (Protocol=$(Get-CurrentClientProtocol) [0=console,2=RDP], ConnectState=$(Get-CurrentConnectState))"
+            Reason = "session not local+active ($($sess.Detail))"
         }
     }
 

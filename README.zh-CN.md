@@ -21,6 +21,11 @@
   RDP 布局永远不会覆盖掉好的布局。检测依据是会话的实时**客户端协议类型**（本地控制台
   / RDP）以及连接状态（Active 活动 / Disconnected 断开）。这里*不*使用 `%SESSIONNAME%`
   环境变量——它在登录时就被冻结，即使同一会话被 RDP 接管后仍然显示为 `Console`。
+- 监视器会对这个信号**去抖动**（`-StableSamples`）：必须连续若干次轮询都读到
+  「本地 + 活动」才认可。底层两次查询不是原子的，RDP 断开/重连的瞬间会短暂呈现
+  「协议信息已清空（看起来是控制台）+ 会话仍为 Active」，因此单次采样可能在你还在
+  远程时就报告为本地。任何一次非本地采样都会立刻把连续计数清零，所以暂停很快、
+  恢复较慢——这是安全的方向。
 - 布局以 JSON 形式存储在 `%LOCALAPPDATA%\WindowLayout\<profile>.json`。每条记录
   包含窗口句柄、进程 ID/名称、标题、显示状态（正常/最小化/最大化）、正常位置矩形，
   以及窗口所在的屏幕。
@@ -97,6 +102,7 @@ powershell -ExecutionPolicy Bypass -File Install-Tasks.ps1
 | `Watch-Layout.ps1` | `-SaveIntervalMinutes` | `2` | 自动保存的频率。 |
 | | `-PollSeconds` | `5` | 连接状态的轮询间隔。 |
 | | `-RestoreDelaySeconds` | `2` | 进入活动状态后、恢复前的延迟。 |
+| | `-StableSamples` | `3` | 需要连续多少次轮询读到「本地 + 活动」才认可。真正返回本地时会多花 `StableSamples × PollSeconds` 的延迟。 |
 | `Install-Tasks.ps1` | `-SaveIntervalMinutes` | `2` | AutoSave 间隔。 |
 | | `-RestoreDelaySeconds` | `2` | 解锁后恢复前的延迟。 |
 
